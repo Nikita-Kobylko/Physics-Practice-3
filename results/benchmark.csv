@@ -1,0 +1,10 @@
+﻿scene,mode,frames_per_repeat,repeats,median_ms_per_frame,min_ms_per_frame,max_ms_per_frame,substeps_per_frame,deterministic,wall_result_2000,wall_x_2000_px,wall_result_4800,stack_max_drift_px,fast_ordinary_impulses
+wall,discrete,4000,5,0.001157,0.000793,0.001261,0,True,Туннелирование,443.333333,Туннелирование,,
+wall,multirate,4000,5,0.003951,0.003576,0.004234,4,True,Отскок,389.0,Туннелирование,,
+wall,ccd,4000,5,0.00318,0.002494,0.003676,0,True,Отскок CCD,384.666667,Отскок CCD,,
+arena,discrete,360,5,2.434201,2.343393,3.067061,0.0,True,,,,,8490
+arena,multirate,360,5,3.133586,3.090394,3.395746,4.0,True,,,,,15939
+arena,ccd,360,5,5.535205,4.741073,5.77163,0.0,True,,,,,14608
+stack,discrete,360,5,1.339574,1.318863,1.371661,0.0,True,,,,0.0,
+stack,multirate,360,5,1.289129,1.200471,1.362614,4.0,True,,,,0.0,
+stack,ccd,360,5,1.275502,1.235876,1.392902,0.0,True,,,,0.0,

@@ -1,0 +1,265 @@
+"""Tkinter window, scene rendering, and simulation controls."""
+
+from time import perf_counter
+
+from physics import (
+    ARENA_HEIGHT, ARENA_WIDTH, FAST_SUBSTEPS, PAIR_SCENES, PROJECTILE_HEIGHT,
+    PROJECTILE_WIDTH, PROJECTILE_Y, SCENES, STEP_FUNCTIONS, WALL_BOTTOM,
+    WALL_GRAVITY, WALL_TOP, WALL_WIDTH, WALL_X, State, make_scene, step_arena,
+)
+
+
+ORDINARY_COLOR = "#75d1ff"
+FAST_COLOR = "#f184cf"
+FIXED_COLOR = "#aaa0ff"
+SUCCESS_COLOR = "#88e2ac"
+MISS_COLOR = "#ffad82"
+MODE_LABELS = {"discrete": "Дискретная проверка", "multirate": "Multi-rate simulation", "ccd": "CCD"}
+
+
+def show_demo(
+    hz: int, speed: float, initial_mode: str = "discrete", initial_scene: str = "wall"
+) -> None:
+    import tkinter as tk
+    from tkinter import ttk
+
+    dt = 1 / hz
+    state = State(vx=speed)
+    arena = make_scene(initial_scene)
+    trail = [(state.x, state.y)]
+    pair_incoming = [b.vx for b in arena.fast + arena.ordinary]
+    running = False
+    accumulator = 0.0
+    last_tick = perf_counter()
+    frame_ms = 0.0
+    frame_steps = 0
+    frame_substeps = 0
+    width, height = ARENA_WIDTH, ARENA_HEIGHT
+
+    root = tk.Tk()
+    root.title("Практическая работа 3 · Обнаружение столкновений")
+    root.resizable(False, False)
+    panel = ttk.Frame(root, padding=(16, 12))
+    panel.pack()
+    title = tk.StringVar()
+    ttk.Label(panel, textvariable=title, font=("Segoe UI", 16, "bold")).pack(anchor="w")
+    scene = tk.StringVar(value=initial_scene)
+    mode = tk.StringVar(value=initial_mode)
+    modes = ttk.Frame(panel)
+    modes.pack(anchor="w", pady=(5, 0))
+    scenes = ttk.Frame(panel)
+    scenes.pack(anchor="w", pady=(4, 0))
+    slow = tk.BooleanVar(value=True)
+    canvas = tk.Canvas(panel, width=width, height=height, bg="#101b2a", highlightthickness=0)
+    canvas.pack(pady=(8, 8))
+    stats = tk.StringVar()
+    ttk.Label(panel, textvariable=stats, font=("Consolas", 11)).pack(anchor="w")
+    timing = tk.StringVar()
+    ttk.Label(panel, textvariable=timing, font=("Consolas", 10)).pack(anchor="w")
+    controls = ttk.Frame(panel)
+    controls.pack(anchor="w", pady=(8, 0))
+
+    def cue(message: str, color: str = "#d9e6f3") -> None:
+        canvas.create_text(22, 54, anchor="w", fill=color, text=message,
+                           font=("Segoe UI", 11))
+
+    def draw_wall() -> None:
+        if len(trail) > 1:
+            points = [(x + PROJECTILE_WIDTH / 2, y + PROJECTILE_HEIGHT / 2) for x, y in trail]
+            canvas.create_line(points, fill="#ab739a", width=2, dash=(4, 3))
+        canvas.create_rectangle(WALL_X, WALL_TOP, WALL_X + WALL_WIDTH,
+                                WALL_BOTTOM, fill=FIXED_COLOR, outline="")
+        canvas.create_rectangle(state.x, state.y, state.x + PROJECTILE_WIDTH,
+                                state.y + PROJECTILE_HEIGHT, fill=FAST_COLOR, outline="")
+        if state.vx:
+            center = state.x + PROJECTILE_WIDTH / 2
+            arrow_y = state.y + PROJECTILE_HEIGHT + 11
+            direction = 1 if state.vx > 0 else -1
+            canvas.create_line(center, arrow_y, center + 24 * direction, arrow_y,
+                               arrow="last", fill=FAST_COLOR, width=2)
+        canvas.create_text(WALL_X + 11, WALL_TOP - 13, anchor="w", fill=FIXED_COLOR,
+                           text="Стенка 10 px", font=("Segoe UI", 11))
+        if state.contact_y is not None:
+            canvas.create_oval(WALL_X - 4, state.contact_y - 4, WALL_X + 4, state.contact_y + 4,
+                               fill=SUCCESS_COLOR, outline="")
+        if state.hit_time is not None:
+            canvas.create_text(WALL_X + 14, PROJECTILE_Y - 10, anchor="w", fill=FIXED_COLOR,
+                               text=f"Контакт: {state.hit_time * 1000:.2f} мс от начала шага",
+                               font=("Segoe UI", 10))
+        elif state.hit_substep is not None:
+            canvas.create_text(WALL_X + 14, PROJECTILE_Y - 10, anchor="w", fill=FIXED_COLOR,
+                               text=f"Контакт замечен на подшаге {state.hit_substep} из {FAST_SUBSTEPS}",
+                               font=("Segoe UI", 10))
+        if state.event.startswith("Отскок"):
+            cue("СТОЛКНОВЕНИЕ · Отскок от стенки и падение.", SUCCESS_COLOR)
+        elif state.event == "Туннелирование":
+            cue("ТУННЕЛИРОВАНИЕ · Снаряд прошёл сквозь стенку.", MISS_COLOR)
+        else:
+            cue(f"Полёт снаряда · начальная скорость {speed:+.0f} пикс/с")
+        stats.set(f"Шаг {state.steps}   x = {state.x:.2f} px   vx = {state.vx:+.0f} px/с"
+                  f"   {state.event or 'Контакта нет'}")
+
+    def draw_arena() -> None:
+        for bodies, color in ((arena.fixed, FIXED_COLOR), (arena.ordinary, ORDINARY_COLOR),
+                              (arena.fast, FAST_COLOR)):
+            for body in bodies:
+                canvas.create_rectangle(body.x, body.y, body.x + body.w, body.y + body.h,
+                                        fill=color, outline="#101b2a")
+        current = scene.get()
+        if current in PAIR_SCENES:
+            bodies = arena.fast + arena.ordinary
+            collided = any(abs(body.vx - before) > 1e-6
+                           for body, before in zip(bodies, pair_incoming))
+            for index, body in enumerate(bodies):
+                center = body.x + body.w / 2
+                level = body.y - 16 if index == 0 or body.y > 242 else body.y + body.h + 20
+                if body.vx:
+                    canvas.create_line(center, level, center + 32 * (1 if body.vx > 0 else -1),
+                                       level, arrow="last", fill="white", width=2)
+                canvas.create_text(center, level + (-17 if level < body.y else 17),
+                                   text=f"{body.vx:+.0f} пикс/с", fill="white")
+            if collided:
+                cue("УДАР ПОДТВЕРЖДЁН · Тела обменялись импульсом.", SUCCESS_COLOR)
+            else:
+                cue("Два тела движутся навстречу друг другу.")
+        elif current == "stack":
+            settled = all(abs(b.vy) < 3 and abs(b.y - (268 - (i % 5 + 1) * 22)) < 1
+                          for i, b in enumerate(arena.ordinary))
+            cue("РАВНОВЕСИЕ · Стек из 15 кубов на неподвижной опоре." if settled else
+                "Оседание стека под действием силы тяжести.",
+                SUCCESS_COLOR if settled else ORDINARY_COLOR)
+        elif current == "supports":
+            cue("Пять неподвижных опор · Падающие тела образуют столбики.")
+        else:
+            cue("Снаряды передали импульс блокам." if arena.mixed_hits else
+                "Шесть неподвижных опор, двадцать обычных и три быстрых тела.",
+                SUCCESS_COLOR if arena.mixed_hits else FAST_COLOR)
+        stats.set(f"Шаг {arena.steps}   Импульсов между группами: {arena.mixed_hits}")
+
+    def draw() -> None:
+        active_mode = mode.get()
+        active_scene = scene.get()
+        canvas.delete("all")
+        title.set(f"Снаряд {speed:g} пикс/с — стенка 10 пикс." if active_scene == "wall" else SCENES[active_scene])
+        canvas.create_line(10, 305, width - 10, 305, fill="#d9e6f3", width=2)
+        if active_scene == "wall":
+            draw_wall()
+        else:
+            draw_arena()
+        for index, (color, label) in enumerate(((ORDINARY_COLOR, "Обычное"),
+                                                (FAST_COLOR, "Быстрое"), (FIXED_COLOR, "Опора"))):
+            x = 510 + index * 104
+            canvas.create_rectangle(x, 18, x + 12, 30, fill=color, outline="")
+            canvas.create_text(x + 18, 24, anchor="w", text=label, fill="#e5eef8",
+                               font=("Segoe UI", 10))
+        timing.set(f"Расчёт физики: {frame_ms:.3f} мс/кадр   "
+                   f"Основных шагов: {frame_steps}   Подшагов за кадр: {frame_substeps}")
+        frequency = f"{hz} / {hz * FAST_SUBSTEPS} Гц" if active_mode == "multirate" else f"{hz} Гц"
+        canvas.create_text(22, 24, anchor="w", fill="#e5eef8",
+                           text=f"{MODE_LABELS[active_mode]}  ·  {frequency}",
+                           font=("Segoe UI", 14, "bold"))
+
+    def advance() -> None:
+        if scene.get() != "wall":
+            step_arena(arena, mode.get(), dt)
+        else:
+            if state.y + PROJECTILE_HEIGHT >= WALL_BOTTOM:
+                return
+            previous_event, old_y, old_vy = state.event, state.y, state.vy
+            STEP_FUNCTIONS[mode.get()](state, dt)
+            if state.event.startswith("Отскок") and not previous_event:
+                t = state.hit_time if state.hit_time is not None else state.hit_substep * dt / FAST_SUBSTEPS
+                trail.append((WALL_X - PROJECTILE_WIDTH, old_y + old_vy * t + WALL_GRAVITY * t*t/2))
+            trail.append((state.x, state.y))
+
+    def substeps_total() -> int:
+        return state.substeps if scene.get() == "wall" else arena.substeps
+
+    def single_step() -> None:
+        nonlocal running, accumulator, frame_ms, frame_steps, frame_substeps
+        running = False
+        accumulator = 0.0
+        previous_substeps = substeps_total()
+        start = perf_counter()
+        advance()
+        frame_ms = (perf_counter() - start) * 1000
+        frame_steps = 1
+        frame_substeps = substeps_total() - previous_substeps
+        draw()
+
+    def toggle() -> None:
+        nonlocal running, accumulator, last_tick
+        running = not running
+        accumulator = 0.0
+        last_tick = perf_counter()
+
+    def reset() -> None:
+        nonlocal state, arena, pair_incoming, running, accumulator, frame_ms, frame_steps, frame_substeps
+        state = State(vx=speed)
+        trail[:] = [(state.x, state.y)]
+        arena = make_scene(scene.get())
+        pair_incoming = [b.vx for b in arena.fast + arena.ordinary]
+        running = False
+        accumulator = 0.0
+        frame_ms = 0.0
+        frame_steps = frame_substeps = 0
+        draw()
+
+    def restart_experiment() -> None:
+        reset()
+        toggle()
+
+    def tick() -> None:
+        nonlocal accumulator, last_tick, running, frame_ms, frame_steps, frame_substeps
+        now = perf_counter()
+        if running:
+            playback_rate = 1 / 12 if scene.get() == "wall" else 1 / 4
+            accumulator += min(now - last_tick, 0.25) * (playback_rate if slow.get() else 1.0)
+            if accumulator >= dt:
+                previous_substeps = substeps_total()
+                steps_done = 0
+                wall_scene = scene.get() == "wall"
+                start = perf_counter()
+                while accumulator >= dt and running:
+                    advance()
+                    accumulator -= dt
+                    steps_done += 1
+                    if wall_scene and (state.y + PROJECTILE_HEIGHT >= WALL_BOTTOM or
+                                       state.x < 0 or state.x > width):
+                        running = False
+                    elif scene.get() in PAIR_SCENES and (arena.steps >= hz * 2 or any(
+                        b.x < 42 or b.x + b.w > width - 48 for b in arena.fast + arena.ordinary
+                    )):
+                        running = False
+                frame_ms = (perf_counter() - start) * 1000
+                frame_steps = steps_done
+                frame_substeps = substeps_total() - previous_substeps
+                draw()
+        last_tick = now
+        root.after(8, tick)
+
+    for value, label in MODE_LABELS.items():
+        if value == "ccd":
+            label = "Continuous Collision Detection (CCD)"
+        ttk.Radiobutton(modes, text=label, value=value,
+                        variable=mode, command=restart_experiment).pack(side="left", padx=(0, 14))
+    ttk.Checkbutton(modes, text="Замедленный показ", variable=slow).pack(side="left")
+    scene_options = {
+        "4": ("wall", "Стенка"), "5": ("stack", "Стек"), "6": ("arena", "Общая"),
+        "7": ("mixed", "Пара"), "8": ("supports", "Опоры"),
+        "9": ("ordinary", "Два обычных"), "0": ("fast", "Два быстрых"),
+    }
+    ttk.Label(scenes, text="Основные").grid(row=0, column=0, sticky="w", padx=(0, 12))
+    ttk.Label(scenes, text="Дополнительные").grid(row=1, column=0, sticky="w", padx=(0, 12))
+    for index, (number, (value, label)) in enumerate(scene_options.items()):
+        row, column = (0, index + 1) if index < 3 else (1, index - 2)
+        ttk.Radiobutton(scenes, text=f"{number}  {label}", value=value,
+                        variable=scene, command=restart_experiment).grid(
+                            row=row, column=column, sticky="w", padx=(0, 14))
+    ttk.Button(controls, text="Шаг", command=single_step).pack(side="left")
+    ttk.Button(controls, text="Пуск / пауза", command=toggle).pack(side="left", padx=8)
+    ttk.Button(controls, text="Сброс", command=reset).pack(side="left")
+
+    draw()
+    tick()
+    root.mainloop()
