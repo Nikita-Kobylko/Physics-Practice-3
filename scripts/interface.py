@@ -1,6 +1,9 @@
-"""Tkinter window, scene rendering, and simulation controls."""
+"""Окно Tkinter, отрисовка сцен и управление симуляцией."""
 
 from time import perf_counter
+
+import tkinter as tk
+from tkinter import ttk
 
 from physics import (
     ARENA_HEIGHT, ARENA_WIDTH, FAST_SUBSTEPS, PAIR_SCENES, PROJECTILE_HEIGHT,
@@ -17,17 +20,10 @@ MISS_COLOR = "#ffad82"
 MODE_LABELS = {"discrete": "Дискретная проверка", "multirate": "Multi-rate simulation", "ccd": "CCD"}
 
 
-def show_demo(
-    hz: int, speed: float, initial_mode: str = "discrete", initial_scene: str = "wall"
-) -> None:
-    import tkinter as tk
-    from tkinter import ttk
-
+def show_demo(hz: int, speed: float) -> None:
     dt = 1 / hz
     state = State(vx=speed)
-    arena = make_scene(initial_scene)
     trail = [(state.x, state.y)]
-    pair_incoming = [b.vx for b in arena.fast + arena.ordinary]
     running = False
     accumulator = 0.0
     last_tick = perf_counter()
@@ -43,8 +39,10 @@ def show_demo(
     panel.pack()
     title = tk.StringVar()
     ttk.Label(panel, textvariable=title, font=("Segoe UI", 16, "bold")).pack(anchor="w")
-    scene = tk.StringVar(value=initial_scene)
-    mode = tk.StringVar(value=initial_mode)
+    scene = tk.StringVar(value="wall")
+    mode = tk.StringVar(value="discrete")
+    arena = make_scene(scene.get())
+    pair_incoming = [body.vx for body in arena.fast + arena.ordinary]
     modes = ttk.Frame(panel)
     modes.pack(anchor="w", pady=(5, 0))
     scenes = ttk.Frame(panel)
@@ -78,7 +76,7 @@ def show_demo(
             canvas.create_line(center, arrow_y, center + 24 * direction, arrow_y,
                                arrow="last", fill=FAST_COLOR, width=2)
         canvas.create_text(WALL_X + 11, WALL_TOP - 13, anchor="w", fill=FIXED_COLOR,
-                           text="Стенка 10 px", font=("Segoe UI", 11))
+                           text=f"Стенка {WALL_WIDTH:g} px", font=("Segoe UI", 11))
         if state.contact_y is not None:
             canvas.create_oval(WALL_X - 4, state.contact_y - 4, WALL_X + 4, state.contact_y + 4,
                                fill=SUCCESS_COLOR, outline="")
@@ -140,7 +138,10 @@ def show_demo(
         active_mode = mode.get()
         active_scene = scene.get()
         canvas.delete("all")
-        title.set(f"Снаряд {speed:g} пикс/с — стенка 10 пикс." if active_scene == "wall" else SCENES[active_scene])
+        if active_scene == "wall":
+            title.set(f"Снаряд {speed:g} пикс/с — стенка {WALL_WIDTH:g} пикс.")
+        else:
+            title.set(SCENES[active_scene])
         canvas.create_line(10, 305, width - 10, 305, fill="#d9e6f3", width=2)
         if active_scene == "wall":
             draw_wall()
@@ -162,15 +163,26 @@ def show_demo(
     def advance() -> None:
         if scene.get() != "wall":
             step_arena(arena, mode.get(), dt)
-        else:
-            if state.y + PROJECTILE_HEIGHT >= WALL_BOTTOM:
-                return
-            previous_event, old_y, old_vy = state.event, state.y, state.vy
-            STEP_FUNCTIONS[mode.get()](state, dt)
-            if state.event.startswith("Отскок") and not previous_event:
-                t = state.hit_time if state.hit_time is not None else state.hit_substep * dt / FAST_SUBSTEPS
-                trail.append((WALL_X - PROJECTILE_WIDTH, old_y + old_vy * t + WALL_GRAVITY * t*t/2))
-            trail.append((state.x, state.y))
+            return
+        if state.y + PROJECTILE_HEIGHT >= WALL_BOTTOM:
+            return
+
+        previous_event, old_y, old_vy = state.event, state.y, state.vy
+        STEP_FUNCTIONS[mode.get()](state, dt)
+        if state.event.startswith("Отскок") and not previous_event:
+            contact_time = state.hit_time
+            if contact_time is None and state.hit_substep is not None:
+                contact_time = state.hit_substep * dt / FAST_SUBSTEPS
+
+            # Дискретная проверка фиксирует контакт в конце шага.
+            contact_y = state.y
+            if contact_time is not None:
+                contact_y = (
+                    old_y + old_vy * contact_time
+                    + WALL_GRAVITY * contact_time * contact_time / 2
+                )
+            trail.append((WALL_X - PROJECTILE_WIDTH, contact_y))
+        trail.append((state.x, state.y))
 
     def substeps_total() -> int:
         return state.substeps if scene.get() == "wall" else arena.substeps
@@ -213,8 +225,13 @@ def show_demo(
         nonlocal accumulator, last_tick, running, frame_ms, frame_steps, frame_substeps
         now = perf_counter()
         if running:
-            playback_rate = 1 / 12 if scene.get() == "wall" else 1 / 4
-            accumulator += min(now - last_tick, 0.25) * (playback_rate if slow.get() else 1.0)
+            elapsed = min(now - last_tick, 0.25)
+            if slow.get():
+                if scene.get() == "wall":
+                    elapsed *= 1 / 12
+                else:
+                    elapsed *= 1 / 4
+            accumulator += elapsed
             if accumulator >= dt:
                 previous_substeps = substeps_total()
                 steps_done = 0
@@ -224,13 +241,19 @@ def show_demo(
                     advance()
                     accumulator -= dt
                     steps_done += 1
-                    if wall_scene and (state.y + PROJECTILE_HEIGHT >= WALL_BOTTOM or
-                                       state.x < 0 or state.x > width):
-                        running = False
-                    elif scene.get() in PAIR_SCENES and (arena.steps >= hz * 2 or any(
-                        b.x < 42 or b.x + b.w > width - 48 for b in arena.fast + arena.ordinary
-                    )):
-                        running = False
+                    if wall_scene:
+                        landed = state.y + PROJECTILE_HEIGHT >= WALL_BOTTOM
+                        left_screen = state.x < 0 or state.x > width
+                        if landed or left_screen:
+                            running = False
+                    elif scene.get() in PAIR_SCENES:
+                        time_limit_reached = arena.steps >= hz * 2
+                        body_left_view = any(
+                            body.x < 42 or body.x + body.w > width - 48
+                            for body in arena.fast + arena.ordinary
+                        )
+                        if time_limit_reached or body_left_view:
+                            running = False
                 frame_ms = (perf_counter() - start) * 1000
                 frame_steps = steps_done
                 frame_substeps = substeps_total() - previous_substeps

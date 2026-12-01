@@ -1,23 +1,27 @@
-"""Physical parameters, scenes, and collision algorithms."""
+"""Параметры физики, начальные условия сцен и алгоритмы столкновений."""
 
 from dataclasses import dataclass
 from itertools import combinations, product
 from math import inf
 
 
+# Начальная скорость снаряда, частота физики и коэффициент восстановления.
+START_SPEED = 2000.0
+PHYSICS_HZ = 60
+RESTITUTION = 1.0
+
+# Геометрия и ускорение в сцене со стенкой.
 START_X = 110.0
 PROJECTILE_WIDTH = 6.0
 PROJECTILE_HEIGHT = 14.0
 PROJECTILE_Y = 184.0
-START_SPEED = 2000.0
 WALL_X = 420.0
 WALL_WIDTH = 10.0
 WALL_TOP = 100.0
 WALL_BOTTOM = 304.0
 WALL_GRAVITY = 2000.0
-PHYSICS_HZ = 60
+
 FAST_SUBSTEPS = 4
-RESTITUTION = 1.0
 GRAVITY = 480.0
 FAST_RESTITUTION = 0.35
 SOLVER_PASSES = 16
@@ -70,7 +74,7 @@ class State:
 
 
 def advance_discrete(state: State, dt: float) -> bool:
-    """Advance and return whether an end-of-step overlap caused a bounce."""
+    """Переместить снаряд и вернуть True, если пересечение в конце шага привело к отскоку."""
     state.fall(dt)
     old_x = state.x
     state.x += state.vx * dt
@@ -82,25 +86,26 @@ def advance_discrete(state: State, dt: float) -> bool:
     )
     horizontal_overlap = state.x < wall_right and projectile_right > WALL_X
 
-    if vertical_overlap and horizontal_overlap:
-        if old_x + PROJECTILE_WIDTH <= WALL_X and state.vx > 0:
+    if not vertical_overlap:
+        return False
+
+    started_left = old_x + PROJECTILE_WIDTH <= WALL_X
+    started_right = old_x >= wall_right
+    if horizontal_overlap:
+        if started_left and state.vx > 0:
             state.x = WALL_X - PROJECTILE_WIDTH
-            state.vx *= -RESTITUTION
-            state.contact_y = state.y + PROJECTILE_HEIGHT / 2
-            state.event = "Отскок"
-            return True
-        elif old_x >= wall_right and state.vx < 0:
+        elif started_right and state.vx < 0:
             state.x = wall_right
-            state.vx *= -RESTITUTION
-            state.contact_y = state.y + PROJECTILE_HEIGHT / 2
-            state.event = "Отскок"
-            return True
-    elif (
-        vertical_overlap
-        and old_x + PROJECTILE_WIDTH <= WALL_X
-        and state.x >= wall_right
-    ):
-        # Diagnostic for the report. It does not change the physics state.
+        else:
+            return False
+
+        state.vx *= -RESTITUTION
+        state.contact_y = state.y + PROJECTILE_HEIGHT / 2
+        state.event = "Отскок"
+        return True
+
+    if started_left and state.x >= wall_right:
+        # Туннелирование фиксируется как событие. Положение и скорость сохраняются.
         state.event = "Туннелирование"
 
     return False
@@ -112,7 +117,7 @@ def step_discrete(state: State, dt: float) -> None:
 
 
 def step_multirate(state: State, dt: float) -> None:
-    """Use the fast-body substeps in the stationary-wall scene."""
+    """Выполнить один основной шаг с подшагами снаряда в сцене со стенкой."""
     fast_dt = dt / FAST_SUBSTEPS
     for index in range(1, FAST_SUBSTEPS + 1):
         if advance_discrete(state, fast_dt):
@@ -128,53 +133,72 @@ def axis_times(
     target_max: float,
     speed: float,
 ) -> tuple[float, float]:
-    """Return the time interval of overlap along one axis."""
+    """Найти интервал времени, когда проекции пересекаются по одной оси."""
     if speed == 0:
-        if moving_min < target_max and moving_max > target_min:
+        # Без относительного движения проекции либо всегда пересекаются, либо никогда.
+        overlaps = moving_min < target_max and moving_max > target_min
+        if overlaps:
             return -inf, inf
         return inf, -inf
 
-    first = (target_min - moving_max) / speed
-    second = (target_max - moving_min) / speed
-    return min(first, second), max(first, second)
+    first_edge_time = (target_min - moving_max) / speed
+    second_edge_time = (target_max - moving_min) / speed
+    entry_time = min(first_edge_time, second_edge_time)
+    exit_time = max(first_edge_time, second_edge_time)
+    return entry_time, exit_time
 
 
 def swept_aabb(
     moving: AABB, target: AABB, vx: float, vy: float, dt: float
 ) -> tuple[float, str] | None:
-    """Return first contact time and normal axis for initially separate boxes.
+    """Найти время первого касания и ось нормали для двух раздельных прямоугольников.
 
-    Velocity is relative to the target. Initial penetration requires position
-    correction before this test.
+    Скорость задана относительно второго прямоугольника. Если тела уже
+    пересекаются в начале шага, сначала нужно скорректировать их положения.
     """
     x_enter, x_exit = axis_times(moving.left, moving.right, target.left, target.right, vx)
     y_enter, y_exit = axis_times(moving.top, moving.bottom, target.top, target.bottom, vy)
-    enter = max(x_enter, y_enter)
-    leave = min(x_exit, y_exit)
-    if 0 <= enter <= dt and enter < leave:
-        return enter, "x" if x_enter >= y_enter else "y"
-    return None
+    # Пересечение по обеим осям начинается с более позднего входа.
+    contact_time = max(x_enter, y_enter)
+    exit_time = min(x_exit, y_exit)
+    within_step = 0 <= contact_time <= dt
+    has_overlap = contact_time < exit_time
+    if not within_step or not has_overlap:
+        return None
+
+    if x_enter >= y_enter:
+        return contact_time, "x"
+    return contact_time, "y"
 
 
 def step_ccd(state: State, dt: float) -> None:
-    """Advance a horizontal projectile, including a possible hit within dt."""
+    """Рассчитать шаг снаряда с учётом возможного касания стенки внутри шага."""
     old_y, old_vy = state.y, state.vy
     state.fall(dt)
     projectile = AABB(
         state.x, state.y, state.x + PROJECTILE_WIDTH, state.y + PROJECTILE_HEIGHT
     )
+    # Высота для проверки уже обновлена, поиск контакта со стенкой идёт вдоль X.
     contact = swept_aabb(projectile, WALL, state.vx, 0.0, dt)
+    remaining_time = dt
     if contact is not None:
         hit_time, _axis = contact
-        # Snap the edge to the exact contact position before using the remaining time.
-        state.x = WALL.left - PROJECTILE_WIDTH if state.vx > 0 else WALL.right
+        if state.vx > 0:
+            state.x = WALL.left - PROJECTILE_WIDTH
+        else:
+            state.x = WALL.right
+
         state.vx *= -RESTITUTION
-        dt -= hit_time
+        remaining_time -= hit_time
         state.event = "Отскок CCD"
         state.hit_time = hit_time
-        state.contact_y = old_y + old_vy * hit_time + WALL_GRAVITY * hit_time**2 / 2 + PROJECTILE_HEIGHT / 2
+        state.contact_y = (
+            old_y + old_vy * hit_time
+            + WALL_GRAVITY * hit_time**2 / 2
+            + PROJECTILE_HEIGHT / 2
+        )
 
-    state.x += state.vx * dt
+    state.x += state.vx * remaining_time
     state.steps += 1
 
 
@@ -211,13 +235,13 @@ class Arena:
     gravity: float = GRAVITY
 
 
-def make_arena(include_fast: bool = True) -> Arena:
+def make_arena() -> Arena:
     fixed = [Body(x, y, 36, 36, 0) for x in (215, 395, 575) for y in (232, 268)]
     ordinary = [Body(190 + 37 * col, 90 + 48 * row + (col % 3) * 4, 18, 18, 1)
                 for row in range(2) for col in range(10)]
     fast = [Body(124 + 8 * i, 109 + 34 * i, 9, 9, 2, vx=660 - 60 * i, fast=True)
             for i in range(3)]
-    return Arena(fixed, ordinary, fast if include_fast else [])
+    return Arena(fixed, ordinary, fast)
 
 
 def make_scene(scene: str) -> Arena:
@@ -233,8 +257,9 @@ def make_scene(scene: str) -> Arena:
             b.x = 482
             b.fast, b.inverse_mass, b.vx = True, 3, -560
             b.w = b.h = 14
-        return Arena([], [body for body in (a, b) if not body.fast],
-                     [body for body in (a, b) if body.fast])
+        ordinary = [body for body in (a, b) if not body.fast]
+        fast = [body for body in (a, b) if body.fast]
+        return Arena([], ordinary, fast)
     if scene == "stack":
         blocks = [Body(387 + col * 22, 218 - row * 36, 22, 22, 1)
                   for col in range(3) for row in range(5)]
@@ -257,14 +282,23 @@ def move_bodies(bodies: list[Body], dt: float) -> None:
 
 
 def apply_impulse(arena: Arena, a: Body, b: Body, nx: int, ny: int) -> None:
-    """Apply the normal impulse, with the normal pointing from b to a."""
-    approach = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny
-    if approach >= -1e-9:
+    """Изменить скорости тел импульсом вдоль нормали, направленной от b к a."""
+    relative_vx = a.vx - b.vx
+    relative_vy = a.vy - b.vy
+    normal_speed = relative_vx * nx + relative_vy * ny
+    # Отрицательная скорость по нормали означает, что тела сближаются.
+    if normal_speed >= -1e-9:
         return
-    bounce = 0.0
-    if approach < -50 and (a.fast or b.fast or (nx and a.inverse_mass and b.inverse_mass)):
-        bounce = FAST_RESTITUTION
-    impulse = -(1 + bounce) * approach / (a.inverse_mass + b.inverse_mass)
+
+    fast_body_involved = a.fast or b.fast
+    both_can_move = a.inverse_mass != 0 and b.inverse_mass != 0
+    horizontal_impact = nx != 0 and both_can_move
+    restitution = 0.0
+    if normal_speed < -50 and (fast_body_involved or horizontal_impact):
+        restitution = FAST_RESTITUTION
+
+    inverse_mass_sum = a.inverse_mass + b.inverse_mass
+    impulse = -(1 + restitution) * normal_speed / inverse_mass_sum
     a.vx += impulse * a.inverse_mass * nx
     a.vy += impulse * a.inverse_mass * ny
     b.vx -= impulse * b.inverse_mass * nx
@@ -286,9 +320,20 @@ def resolve_overlaps(
             depth = min(left, right, top, bottom)
             if depth <= 1e-7:
                 continue
-            nx = -1 if depth == left else 1 if depth == right else 0
-            ny = 0 if nx else -1 if depth == top else 1
-            inverse_b = 0 if hold_ordinary and not b.fast else b.inverse_mass
+            # Коррекция положения выполняется по оси наименьшего перекрытия.
+            if depth == left:
+                nx, ny = -1, 0
+            elif depth == right:
+                nx, ny = 1, 0
+            elif depth == top:
+                nx, ny = 0, -1
+            else:
+                nx, ny = 0, 1
+
+            inverse_b = b.inverse_mass
+            if hold_ordinary and not b.fast:
+                # На подшаге быстрых тел положение обычного тела фиксировано.
+                inverse_b = 0
             correction = depth / (a.inverse_mass + inverse_b)
             a.x += correction * a.inverse_mass * nx
             a.y += correction * a.inverse_mass * ny
@@ -303,38 +348,59 @@ def resolve_overlaps(
 def advance_arena_ccd(
     arena: Arena, moving: list[Body], fast_pairs: list[tuple[Body, Body]], dt: float
 ) -> None:
-    # Ordinary contacts are still stabilized by the overlap solver. Sweep all
-    # pairs that contain a fast body, advancing the scene to each earliest hit.
+    # CCD ищет ближайший контакт среди пар с быстрым телом.
+    remaining_time = dt
     for _ in range(SOLVER_PASSES):
-        earliest = None
+        earliest_hit = None
         for a, b in fast_pairs:
-            rx, ry = a.vx - b.vx, a.vy - b.vy
-            hit = swept_aabb(a.bounds(), b.bounds(), rx, ry, dt)
+            relative_vx = a.vx - b.vx
+            relative_vy = a.vy - b.vy
+            hit = swept_aabb(a.bounds(), b.bounds(), relative_vx, relative_vy, remaining_time)
             if hit is None:
                 continue
-            time, axis = hit
-            if earliest is None or time < earliest[0]:
-                nx = (-1 if rx > 0 else 1) if axis == "x" else 0
-                ny = 0 if nx else (-1 if ry > 0 else 1)
-                earliest = (time, a, b, nx, ny)
-        if earliest is None:
+
+            hit_time, axis = hit
+            if earliest_hit is not None and hit_time >= earliest_hit[0]:
+                continue
+
+            # Нормаль направлена против сближения пары по оси столкновения.
+            if axis == "x":
+                nx = -1 if relative_vx > 0 else 1
+                ny = 0
+            else:
+                nx = 0
+                ny = -1 if relative_vy > 0 else 1
+            earliest_hit = (hit_time, a, b, nx, ny)
+
+        if earliest_hit is None:
             break
-        time, a, b, nx, ny = earliest
-        move_bodies(moving, time)
-        dt -= time
+
+        hit_time, a, b, nx, ny = earliest_hit
+        move_bodies(moving, hit_time)
+        remaining_time -= hit_time
         apply_impulse(arena, a, b, nx, ny)
-        if dt <= 1e-9:
+        if remaining_time <= 1e-9:
             return
-    move_bodies(moving, dt)
+
+    # Оставшееся время тела движутся с текущими скоростями.
+    move_bodies(moving, remaining_time)
 
 
 def step_arena(arena: Arena, mode: str, dt: float) -> None:
-    ordinary_pairs = list(product(arena.ordinary, [GROUND, *arena.fixed])) + list(combinations(arena.ordinary, 2))
-    fast_pairs = list(product(arena.fast, [GROUND, *arena.fixed, *arena.ordinary])) + list(combinations(arena.fast, 2))
+    fixed_bodies = [GROUND, *arena.fixed]
+    ordinary_pairs = (
+        list(product(arena.ordinary, fixed_bodies))
+        + list(combinations(arena.ordinary, 2))
+    )
+    fast_pairs = (
+        list(product(arena.fast, fixed_bodies + arena.ordinary))
+        + list(combinations(arena.fast, 2))
+    )
     for body in arena.ordinary:
         body.vy += arena.gravity * dt
 
     if mode == "multirate":
+        # Обычные тела обновляются один раз, быстрые — на каждом подшаге.
         move_bodies(arena.ordinary, dt)
         resolve_overlaps(arena, ordinary_pairs)
         fast_dt = dt / FAST_SUBSTEPS

@@ -1,4 +1,4 @@
-"""Measure the physics without drawing, using one main step per frame."""
+"""Замеры физики без отрисовки. Один кадр замера соответствует одному основному шагу."""
 
 import argparse
 import csv
@@ -16,7 +16,7 @@ def sample_wall(mode: str, dt: float, speed: float, frames: int) -> tuple:
     previous = None
     identical = True
     for _ in range(frames):
-        # Every sample starts at the wall, so it includes collision processing.
+        # В тесте со стенкой каждый измеряемый шаг начинается из одной позиции перед препятствием.
         state = State(x=410, vx=speed)
         start = perf_counter_ns()
         step(state, dt)
@@ -30,7 +30,7 @@ def sample_wall(mode: str, dt: float, speed: float, frames: int) -> tuple:
 def sample_arena(mode: str, dt: float, frames: int, with_projectiles: bool) -> tuple:
     arena = make_scene("arena" if with_projectiles else "stack")
     if not with_projectiles:
-        # Measure stability after the visible drop has finished.
+        # Замеры устойчивости начинаются после оседания кубиков.
         for _ in range(180):
             step_arena(arena, mode, dt)
     arena.substeps = 0
