@@ -8,7 +8,7 @@ from tkinter import ttk
 from physics import (
     ARENA_HEIGHT, ARENA_WIDTH, FAST_SUBSTEPS, PAIR_SCENES, PROJECTILE_HEIGHT,
     PROJECTILE_WIDTH, PROJECTILE_Y, SCENES, STEP_FUNCTIONS, WALL_BOTTOM,
-    WALL_GRAVITY, WALL_TOP, WALL_WIDTH, WALL_X, State, make_scene, step_arena,
+    WALL_GRAVITY, WALL_TOP, WALL_WIDTH, WALL_X, Body, State, make_scene, step_arena,
 )
 
 
@@ -30,6 +30,8 @@ def show_demo(hz: int, speed: float) -> None:
     frame_ms = 0.0
     frame_steps = 0
     frame_substeps = 0
+    ordinary_x: list[float] = []
+    fast_x: list[float] = []
     width, height = ARENA_WIDTH, ARENA_HEIGHT
 
     root = tk.Tk()
@@ -54,6 +56,15 @@ def show_demo(hz: int, speed: float) -> None:
     ttk.Label(panel, textvariable=stats, font=("Consolas", 11)).pack(anchor="w")
     timing = tk.StringVar()
     ttk.Label(panel, textvariable=timing, font=("Consolas", 10)).pack(anchor="w")
+    rate_panel = ttk.Frame(panel)
+    rate_title = tk.StringVar()
+    ttk.Label(rate_panel, textvariable=rate_title, font=("Segoe UI", 10, "bold")).pack(anchor="w")
+    ordinary_trace = tk.StringVar()
+    fast_trace = tk.StringVar()
+    ttk.Label(rate_panel, textvariable=ordinary_trace, foreground="#075784",
+              font=("Consolas", 10)).pack(anchor="w")
+    ttk.Label(rate_panel, textvariable=fast_trace, foreground="#96205e",
+              font=("Consolas", 10)).pack(anchor="w")
     controls = ttk.Frame(panel)
     controls.pack(anchor="w", pady=(8, 0))
 
@@ -134,6 +145,30 @@ def show_demo(hz: int, speed: float) -> None:
                 SUCCESS_COLOR if arena.mixed_hits else FAST_COLOR)
         stats.set(f"Шаг {arena.steps}   Импульсов между группами: {arena.mixed_hits}")
 
+    def show_rate_trace() -> bool:
+        return scene.get() != "wall" and mode.get() == "multirate" and bool(arena.ordinary and arena.fast)
+
+    def format_rate_trace(group: str, rate: int, positions: list[float]) -> str:
+        if not positions:
+            return f"{group}  ·  {rate} Гц"
+        coordinates = " → ".join(f"{x:.2f}".replace(".", ",") for x in positions)
+        return f"{group}  ·  {rate} Гц  ·  {len(positions) - 1}×    X = {coordinates}"
+
+    def draw_rate_trace() -> None:
+        if not show_rate_trace():
+            rate_panel.pack_forget()
+            return
+        if not rate_panel.winfo_manager():
+            rate_panel.pack(before=controls, anchor="w", pady=(6, 0))
+        rate_title.set("Обновления за последний основной шаг · X в пикселях"
+                       if ordinary_x else "Нажмите «Шаг», чтобы сравнить обновления двух групп")
+        ordinary_trace.set(format_rate_trace("Обычное", hz, ordinary_x))
+        fast_trace.set(format_rate_trace("Быстрое ", hz * FAST_SUBSTEPS, fast_x))
+
+    def record_rate_update(bodies: list[Body]) -> None:
+        positions = ordinary_x if bodies is arena.ordinary else fast_x
+        positions.append(bodies[0].x)
+
     def draw() -> None:
         active_mode = mode.get()
         active_scene = scene.get()
@@ -155,6 +190,7 @@ def show_demo(hz: int, speed: float) -> None:
                                font=("Segoe UI", 10))
         timing.set(f"Расчёт физики: {frame_ms:.3f} мс/кадр   "
                    f"Основных шагов: {frame_steps}   Подшагов за кадр: {frame_substeps}")
+        draw_rate_trace()
         frequency = f"{hz} / {hz * FAST_SUBSTEPS} Гц" if active_mode == "multirate" else f"{hz} Гц"
         canvas.create_text(22, 24, anchor="w", fill="#e5eef8",
                            text=f"{MODE_LABELS[active_mode]}  ·  {frequency}",
@@ -162,7 +198,12 @@ def show_demo(hz: int, speed: float) -> None:
 
     def advance() -> None:
         if scene.get() != "wall":
-            step_arena(arena, mode.get(), dt)
+            observer = None
+            if show_rate_trace():
+                ordinary_x[:] = [arena.ordinary[0].x]
+                fast_x[:] = [arena.fast[0].x]
+                observer = record_rate_update
+            step_arena(arena, mode.get(), dt, observe_update=observer)
             return
         if state.y + PROJECTILE_HEIGHT >= WALL_BOTTOM:
             return
@@ -209,6 +250,8 @@ def show_demo(hz: int, speed: float) -> None:
         nonlocal state, arena, pair_incoming, running, accumulator, frame_ms, frame_steps, frame_substeps
         state = State(vx=speed)
         trail[:] = [(state.x, state.y)]
+        ordinary_x.clear()
+        fast_x.clear()
         arena = make_scene(scene.get())
         pair_incoming = [b.vx for b in arena.fast + arena.ordinary]
         running = False
@@ -220,6 +263,11 @@ def show_demo(hz: int, speed: float) -> None:
     def restart_experiment() -> None:
         reset()
         toggle()
+
+    def open_multirate_demo() -> None:
+        mode.set("multirate")
+        scene.set("mixed")
+        reset()
 
     def tick() -> None:
         nonlocal accumulator, last_tick, running, frame_ms, frame_steps, frame_substeps
@@ -282,6 +330,7 @@ def show_demo(hz: int, speed: float) -> None:
     ttk.Button(controls, text="Шаг", command=single_step).pack(side="left")
     ttk.Button(controls, text="Пуск / пауза", command=toggle).pack(side="left", padx=8)
     ttk.Button(controls, text="Сброс", command=reset).pack(side="left")
+    ttk.Button(controls, text="Показать Multi-rate", command=open_multirate_demo).pack(side="left", padx=(8, 0))
 
     draw()
     tick()

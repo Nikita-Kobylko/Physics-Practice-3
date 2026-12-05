@@ -1,5 +1,6 @@
 """Параметры физики, начальные условия сцен и алгоритмы столкновений."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import combinations, product
 from math import inf
@@ -386,7 +387,13 @@ def advance_arena_ccd(
     move_bodies(moving, remaining_time)
 
 
-def step_arena(arena: Arena, mode: str, dt: float) -> None:
+def step_arena(
+    arena: Arena,
+    mode: str,
+    dt: float,
+    *,
+    observe_update: Callable[[list[Body]], None] | None = None,
+) -> None:
     fixed_bodies = [GROUND, *arena.fixed]
     ordinary_pairs = (
         list(product(arena.ordinary, fixed_bodies))
@@ -403,6 +410,8 @@ def step_arena(arena: Arena, mode: str, dt: float) -> None:
         # Обычные тела обновляются один раз, быстрые — на каждом подшаге.
         move_bodies(arena.ordinary, dt)
         resolve_overlaps(arena, ordinary_pairs)
+        if observe_update is not None and arena.ordinary:
+            observe_update(arena.ordinary)
         fast_dt = dt / FAST_SUBSTEPS
         for _ in range(FAST_SUBSTEPS):
             for body in arena.fast:
@@ -410,6 +419,8 @@ def step_arena(arena: Arena, mode: str, dt: float) -> None:
             move_bodies(arena.fast, fast_dt)
             resolve_overlaps(arena, fast_pairs, hold_ordinary=True)
             arena.substeps += 1
+            if observe_update is not None and arena.fast:
+                observe_update(arena.fast)
     else:
         moving = arena.ordinary + arena.fast
         for body in arena.fast:
