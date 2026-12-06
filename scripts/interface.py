@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from physics import (
-    ARENA_HEIGHT, ARENA_WIDTH, FAST_SUBSTEPS, PAIR_SCENES, PROJECTILE_HEIGHT,
+    ARENA_HEIGHT, ARENA_WIDTH, FAST_SUBSTEPS, PROJECTILE_HEIGHT,
     PROJECTILE_WIDTH, PROJECTILE_Y, SCENES, STEP_FUNCTIONS, WALL_BOTTOM,
     WALL_GRAVITY, WALL_TOP, WALL_WIDTH, WALL_X, Body, State, make_scene, step_arena,
 )
@@ -115,7 +115,7 @@ def show_demo(hz: int, speed: float) -> None:
                 canvas.create_rectangle(body.x, body.y, body.x + body.w, body.y + body.h,
                                         fill=color, outline="#101b2a")
         current = scene.get()
-        if current in PAIR_SCENES:
+        if current == "mixed":
             bodies = arena.fast + arena.ordinary
             collided = any(abs(body.vx - before) > 1e-6
                            for body, before in zip(bodies, pair_incoming))
@@ -137,8 +137,6 @@ def show_demo(hz: int, speed: float) -> None:
             cue("РАВНОВЕСИЕ · Стек из 15 кубов на неподвижной опоре." if settled else
                 "Оседание стека под действием силы тяжести.",
                 SUCCESS_COLOR if settled else ORDINARY_COLOR)
-        elif current == "supports":
-            cue("Пять неподвижных опор · Падающие тела образуют столбики.")
         else:
             cue("Снаряды передали импульс блокам." if arena.mixed_hits else
                 "Шесть неподвижных опор, двадцать обычных и три быстрых тела.",
@@ -294,7 +292,7 @@ def show_demo(hz: int, speed: float) -> None:
                         left_screen = state.x < 0 or state.x > width
                         if landed or left_screen:
                             running = False
-                    elif scene.get() in PAIR_SCENES:
+                    elif scene.get() == "mixed":
                         time_limit_reached = arena.steps >= hz * 2
                         body_left_view = any(
                             body.x < 42 or body.x + body.w > width - 48
@@ -315,18 +313,15 @@ def show_demo(hz: int, speed: float) -> None:
         ttk.Radiobutton(modes, text=label, value=value,
                         variable=mode, command=restart_experiment).pack(side="left", padx=(0, 14))
     ttk.Checkbutton(modes, text="Замедленный показ", variable=slow).pack(side="left")
-    scene_options = {
-        "4": ("wall", "Стенка"), "5": ("stack", "Стек"), "6": ("arena", "Общая"),
-        "7": ("mixed", "Пара"), "8": ("supports", "Опоры"),
-        "9": ("ordinary", "Два обычных"), "0": ("fast", "Два быстрых"),
-    }
-    ttk.Label(scenes, text="Основные").grid(row=0, column=0, sticky="w", padx=(0, 12))
-    ttk.Label(scenes, text="Дополнительные").grid(row=1, column=0, sticky="w", padx=(0, 12))
-    for index, (number, (value, label)) in enumerate(scene_options.items()):
-        row, column = (0, index + 1) if index < 3 else (1, index - 2)
-        ttk.Radiobutton(scenes, text=f"{number}  {label}", value=value,
+    scene_options = (
+        ("4  Стенка", "wall"), ("5  Стек", "stack"),
+        ("6  Общая", "arena"), ("7  Пара", "mixed"),
+    )
+    ttk.Label(scenes, text="Сцена").grid(row=0, column=0, sticky="w", padx=(0, 12))
+    for column, (label, value) in enumerate(scene_options, start=1):
+        ttk.Radiobutton(scenes, text=label, value=value,
                         variable=scene, command=restart_experiment).grid(
-                            row=row, column=column, sticky="w", padx=(0, 14))
+                            row=0, column=column, sticky="w", padx=(0, 14))
     ttk.Button(controls, text="Шаг", command=single_step).pack(side="left")
     ttk.Button(controls, text="Пуск / пауза", command=toggle).pack(side="left", padx=8)
     ttk.Button(controls, text="Сброс", command=reset).pack(side="left")

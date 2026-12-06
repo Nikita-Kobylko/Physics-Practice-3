@@ -31,14 +31,10 @@ ARENA_WIDTH, ARENA_HEIGHT = 840, 318
 
 SCENES = {
     "wall": "Снаряд и стенка",
-    "supports": "Столбики и падающие тела",
-    "mixed": "Быстрое и обычное",
-    "ordinary": "Два обычных",
-    "fast": "Два быстрых",
     "stack": "Падение и стопка",
     "arena": "Общая сцена",
+    "mixed": "Быстрое и обычное",
 }
-PAIR_SCENES = {"mixed", "ordinary", "fast"}
 
 
 @dataclass(frozen=True)
@@ -246,30 +242,14 @@ def make_arena() -> Arena:
 
 
 def make_scene(scene: str) -> Arena:
-    if scene in PAIR_SCENES:
-        a = Body(238, 104, 24, 24, 1, vx=270)
-        b = Body(492, 104, 24, 24, 1, vx=-270)
-        if scene in {"mixed", "fast"}:
-            a.fast, a.inverse_mass, a.vx = True, 3, 620
-            a.w = a.h = 14
-        if scene == "mixed":
-            b.vx = -110
-        elif scene == "fast":
-            b.x = 482
-            b.fast, b.inverse_mass, b.vx = True, 3, -560
-            b.w = b.h = 14
-        ordinary = [body for body in (a, b) if not body.fast]
-        fast = [body for body in (a, b) if body.fast]
-        return Arena([], ordinary, fast)
+    if scene == "mixed":
+        fast = Body(238, 104, 14, 14, 3, vx=620, fast=True)
+        ordinary = Body(492, 104, 24, 24, 1, vx=-110)
+        return Arena([], [ordinary], [fast])
     if scene == "stack":
         blocks = [Body(387 + col * 22, 218 - row * 36, 22, 22, 1)
                   for col in range(3) for row in range(5)]
         return Arena([Body(337, 268, 166, 36, 0)], blocks, [])
-    if scene == "supports":
-        fixed = [Body(205 + i * 94, 268, 36, 36, 0) for i in range(5)]
-        blocks = [Body(base.x + 7, 246 - row * 76, 22, 22, 1)
-                  for base in fixed for row in range(3)]
-        return Arena(fixed, blocks, [])
     return make_arena()
 
 
